@@ -1,0 +1,178 @@
+MD05 / SS10 / BAI 02 - LENH DA THUC HIEN (THU TU THOI GIAN)
+=========================================================
+Ky hieu:
+  [HOST]        - openSUSE Tumbleweed + Hyprland
+  [GUEST ubuntu]- Ubuntu guest, user ubuntu (SSH alias rikkei-staging)
+  [GUEST root]  - Ubuntu guest, root (sudo -n tu user ubuntu)
+  [GUEST deploy]- Ubuntu guest, user deploy (SSH alias rikkei-deploy)
+Khong co mat khau, private key hay token nao duoc ghi lai.
+
+------------------------------------------------------------
+1. SSH CONNECTION / PREFLIGHT
+------------------------------------------------------------
+[HOST] virsh -c qemu:///system domstate rikkei-staging
+[HOST] virsh -c qemu:///system domifaddr rikkei-staging --source lease
+[HOST] SSH_AUTH_SOCK=~/.ssh/agent.sock ssh -o BatchMode=yes rikkei-staging 'whoami; hostname; . /etc/os-release; echo $PRETTY_NAME; ip -br address | grep enp; df -h / | tail -1; free -h | head -2'
+[HOST] gh api repos/ng-trng-phcc/md05_ss10_bai_02 --jq '.full_name'
+[HOST] gh auth status --hostname github.com
+[HOST] SSH_AUTH_SOCK=~/.ssh/agent.sock ssh -T -o BatchMode=yes git@github.com
+[GUEST ubuntu] getent passwd deploy
+[GUEST ubuntu] id deploy
+[GUEST ubuntu] dpkg -l | grep -E "docker|containerd"
+[GUEST ubuntu] for c in docker docker-compose containerd; do command -v $c; done
+[GUEST ubuntu] getent group docker
+[GUEST ubuntu] getent hosts deb.debian.org
+[GUEST ubuntu] getent hosts download.docker.com
+[GUEST ubuntu] curl -sS -o /dev/null -w "download.docker.com HTTP %{http_code}\n" --max-time 12 https://download.docker.com/linux/ubuntu/dists/jammy/Release
+[GUEST ubuntu] apt-get --version | head -1
+[GUEST ubuntu] command -v sudo
+
+------------------------------------------------------------
+2. ROOT PRIVILEGE ELEVATION (sudo -i / sudo -n)
+------------------------------------------------------------
+[GUEST ubuntu] sudo -n -i "whoami; id"        # that that: -bash: whoami; id: command not found
+[GUEST ubuntu] sudo -n -l                      # xac nhan (ALL : ALL) ALL va NOPASSWD: ALL
+[GUEST ubuntu] sudo -n whoami                  # root
+[GUEST ubuntu] sudo -n id                      # uid=0(root) gid=0(root) groups=0(root)
+[GUEST ubuntu] sudo -n /usr/sbin/sshd -T | grep -iE "^permitrootlogin|^passwordauthentication"
+[GUEST ubuntu] sudo -n ls -la /etc/ssh/sshd_config.d/
+[GUEST root] tee /etc/ssh/sshd_config.d/99-rikkei-hardening.conf <<'EOF'
+PermitRootLogin no
+PasswordAuthentication no
+EOF
+[GUEST ubuntu] sudo -n systemctl reload ssh
+[GUEST ubuntu] sudo -n /usr/sbin/sshd -T | grep -iE "^permitrootlogin|^passwordauthentication"   # permitrootlogin no / passwordauthentication no
+
+------------------------------------------------------------
+3. DEPLOY USER CREATION
+------------------------------------------------------------
+[HOST] kitty -c /tmp/opencode/kitty-evidence.conf --listen-on unix:/tmp/opencode/kitty-deploy.sock --title="Deploy User Setup" --hold zsh
+[HOST] hyprctl dispatch '"'"'hl.dsp.window.move({ window = "address:0x...", workspace = "8" })'"'"'
+[HOST] kitty @ --to unix:/tmp/opencode/kitty-deploy.sock send-text 'ssh rikkei-staging\n'
+[HOST] kitty @ --to unix:/tmp/opencode/kitty-deploy.sock send-text 'sudo adduser deploy\n'
+[GUEST ubuntu] sudo adduser deploy             # nguoi dung tu nhap mat khau truc tiep trong kitty; khong ghi lai
+
+------------------------------------------------------------
+4. SUDO GROUP CONFIGURATION
+------------------------------------------------------------
+[GUEST ubuntu] sudo -n usermod -aG sudo deploy
+[GUEST ubuntu] getent passwd deploy
+[GUEST ubuntu] id deploy                       # uid=1001(deploy) gid=1001(deploy) groups=1001(deploy),27(sudo)
+[GUEST ubuntu] sudo -n -l -U deploy            # (ALL : ALL) ALL
+
+------------------------------------------------------------
+5. DOCKER APT REPOSITORY SETUP (theo docs.docker.com/engine/install/ubuntu)
+------------------------------------------------------------
+[GUEST ubuntu] sudo -n apt-get update -qq
+[GUEST ubuntu] sudo -n apt-get install -y -qq ca-certificates curl
+[GUEST root] install -m 0755 -d /etc/apt/keyrings
+[GUEST root] curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+[GUEST root] chmod a+r /etc/apt/keyrings/docker.asc
+[GUEST root] tee /etc/apt/sources.list.d/docker.sources <<'EOF'
+Types: deb
+URIs: https://download.docker.com/linux/ubuntu
+Suites: jammy
+Components: stable
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/docker.asc
+EOF
+[GUEST ubuntu] sudo -n apt-get update -qq
+
+------------------------------------------------------------
+6. DOCKER ENGINE INSTALLATION
+------------------------------------------------------------
+[GUEST ubuntu] sudo -n apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+[GUEST ubuntu] docker --version                # Docker version 29.10.1, build c48360f
+[GUEST ubuntu] sudo -n docker version --format "Client={{.Client.Version}} Server={{.Server.Version}} API={{.Server.APIVersion}}"
+[GUEST ubuntu] sudo -n containerd --version    # containerd v2.4.2
+
+------------------------------------------------------------
+7. DOCKER COMPOSE INSTALLATION (CLI plugin, khong dung binary standalone)
+------------------------------------------------------------
+[GUEST ubuntu] docker compose version          # Docker Compose version v5.8.1
+[GUEST ubuntu] dpkg -l | grep docker-compose-plugin
+
+------------------------------------------------------------
+8. DOCKER SERVICE CONFIGURATION
+------------------------------------------------------------
+[GUEST ubuntu] sudo -n systemctl enable --now docker.service containerd.service
+[GUEST ubuntu] systemctl is-active docker      # active
+[GUEST ubuntu] systemctl is-enabled docker     # enabled
+[GUEST ubuntu] systemctl is-active containerd  # active
+[GUEST ubuntu] systemctl is-enabled containerd # enabled
+[GUEST ubuntu] sudo -n stat -c "%a %U:%G %n" /var/run/docker.sock   # 660 root:docker
+[GUEST ubuntu] sudo -n ss -lntp | grep -E ":2375|:2376"             # none
+
+------------------------------------------------------------
+9. DOCKER GROUP MEMBERSHIP
+------------------------------------------------------------
+[GUEST ubuntu] sudo -n usermod -aG docker deploy
+[GUEST ubuntu] id deploy                       # groups=1001(deploy),27(sudo),998(docker)
+[GUEST ubuntu] getent group docker             # docker:x:998:deploy
+
+------------------------------------------------------------
+10. SSH ACCESS CONFIGURATION FOR deploy
+------------------------------------------------------------
+[HOST] cat ~/.ssh/id_ed25519_rikkei_staging.pub | SSH_AUTH_SOCK=~/.ssh/agent.sock ssh -o BatchMode=yes rikkei-staging 'sudo -n install -d -m 700 -o deploy -g deploy /home/deploy/.ssh && sudo -n tee /home/deploy/.ssh/authorized_keys >/dev/null && sudo -n chown deploy:deploy /home/deploy/.ssh/authorized_keys && sudo -n chmod 600 /home/deploy/.ssh/authorized_keys'
+[GUEST root] install -d -m 700 -o deploy -g deploy /home/deploy/.ssh
+[GUEST root] tee /home/deploy/.ssh/authorized_keys
+[GUEST root] chown deploy:deploy /home/deploy/.ssh/authorized_keys
+[GUEST root] chmod 600 /home/deploy/.ssh/authorized_keys
+[GUEST root] stat -c "%a %U:%G %n" /home/deploy/.ssh /home/deploy/.ssh/authorized_keys   # 700 / 600
+[HOST] edit ~/.ssh/config -> them block:
+       Host rikkei-deploy
+           HostName 192.168.122.187
+           User deploy
+           IdentityFile ~/.ssh/id_ed25519_rikkei_staging
+           IdentitiesOnly yes
+           AddKeysToAgent yes
+[HOST] ssh -G rikkei-deploy
+[HOST] SSH_AUTH_SOCK=~/.ssh/agent.sock ssh -o BatchMode=yes -o ConnectTimeout=6 rikkei-deploy 'whoami; id; groups; pwd'   # deploy
+
+------------------------------------------------------------
+11. DOCKER FUNCTIONAL VERIFICATION (as deploy, phien SSH moi)
+------------------------------------------------------------
+[GUEST deploy] whoami                          # deploy
+[GUEST deploy] id
+[GUEST deploy] groups                          # deploy sudo docker
+[GUEST deploy] docker --version                # 29.10.1 (khong sudo)
+[GUEST deploy] docker compose version          # v5.8.1 (khong sudo)
+[GUEST deploy] docker version --format "Client={{.Client.Version}} Server={{.Server.Version}}"
+[GUEST deploy] docker ps
+[GUEST deploy] docker run --rm hello-world     # Hello from Docker! ... exited 0, container tu remove
+[GUEST deploy] mkdir -p ~/verify-compose
+[GUEST deploy] cat > ~/verify-compose/compose.yaml <<'EOF'
+services:
+  verification:
+    image: hello-world
+EOF
+[GUEST deploy] cd ~/verify-compose
+[GUEST deploy] docker compose config -q        # COMPOSE_CONFIG_OK
+[GUEST deploy] docker compose up --abort-on-container-exit --exit-code-from verification   # COMPOSE_UP_RC=0
+[GUEST deploy] docker compose down
+[GUEST deploy] cd ~ && rm -rf ~/verify-compose
+[GUEST deploy] sudo whoami                     # root (nguoi dung tu nhap mat khau trong kitty)
+[GUEST deploy] id; docker ps; docker compose version   # phien SSH moi - van hoat
+
+------------------------------------------------------------
+12. SECURITY VERIFICATION
+------------------------------------------------------------
+[GUEST ubuntu] id deploy
+[GUEST ubuntu] sudo -n -l -U deploy
+[GUEST ubuntu] whoami; sudo -n whoami          # ubuntu / root
+[GUEST ubuntu] sudo -n /usr/sbin/sshd -T | grep -iE "^permitrootlogin|^passwordauthentication"
+[GUEST ubuntu] sudo -n stat -c "%a %U:%G %n" /var/run/docker.sock
+[GUEST ubuntu] sudo -n ss -lntp | grep -E ":2375|:2376"
+[GUEST ubuntu] sudo -n grep -rIl "BEGIN OPENSSH PRIVATE KEY\|BEGIN RSA PRIVATE KEY" /home /root
+[HOST] docker --version; ls -l /var/run/docker.sock   # host van co CLI cu, khong co daemon socket
+[HOST] gh auth status --hostname github.com
+
+------------------------------------------------------------
+GHI CHU TROUBLESHOOTING
+------------------------------------------------------------
+- Lenh sudo -n -i "whoami; id" bi loi "-bash: line 1: whoami; id: command not found";
+  da thay bang "sudo -n whoami" va "sudo -n id".
+- permitrootlogin mac dinh la without-password; da chuyen thanh "PermitRootLogin no"
+  qua /etc/ssh/sshd_config.d/99-rikkei-hardening.conf va reload ssh.
+- Khong co goi conflicting docker.io / containerd / runc nao ton tai truoc khi cai,
+  nen khong can go remove nao.

@@ -1,0 +1,20 @@
+# Khong commit anh VM, khoa SSH, thong tin nhay cam
+*.iso
+*.qcow2
+*.img
+*.raw
+*.vmdk
+id_rsa*
+id_ed25519*
+*.pem
+*.key
+*.p12
+*secret*
+*.token
+.env
+*.env
+.docker/config.json
+*.log
+*.tmp
+*~
+.DS_Store
